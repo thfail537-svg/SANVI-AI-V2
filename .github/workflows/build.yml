@@ -42,7 +42,7 @@ jobs:
 
           echo "Using: $SDKMANAGER"
 
-          yes | "$SDKMANAGER" --licenses
+          printf "y\n%.0s" {1..100} | "$SDKMANAGER" --licenses
 
           "$SDKMANAGER" \
             "platform-tools" \
