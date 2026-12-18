@@ -25,11 +25,14 @@ public class MainActivity extends Activity {
 
     private static final int VOICE_REQUEST = 102;
     private static final int AUDIO_PERMISSION = 101;
+    private static final int BACKGROUND_AUDIO_PERMISSION = 103;
+    private static final int NOTIFICATION_PERMISSION = 104;
 
     private SharedPreferences prefs;
     private TextToSpeech tts;
     private EditText messageInput;
     private EditText keyInput;
+    private EditText openAiKeyInput;
     private TextView chat;
     private LinearLayout root;
     private boolean ttsReady = false;
@@ -76,24 +79,51 @@ public class MainActivity extends Activity {
         subtitle.setPadding(0, 0, 0, 18);
         root.addView(subtitle);
 
+        openAiKeyInput = new EditText(this);
+        openAiKeyInput.setSingleLine(true);
+        openAiKeyInput.setInputType(129);
+        openAiKeyInput.setTextColor(Color.WHITE);
+        openAiKeyInput.setHintTextColor(Color.GRAY);
+        openAiKeyInput.setHint("OpenAI API Key (Primary)");
+        openAiKeyInput.setText(prefs.getString("openai_api_key", ""));
+        openAiKeyInput.setBackgroundColor(Color.rgb(35, 35, 43));
+        root.addView(openAiKeyInput);
+
+        Button saveOpenAiKey = makeButton("SAVE OPENAI KEY");
+        root.addView(saveOpenAiKey);
+        saveOpenAiKey.setOnClickListener(v -> {
+            String key = openAiKeyInput.getText().toString().trim();
+            if (key.isEmpty()) {
+                say("OpenAI key enter karein.");
+            } else {
+                prefs.edit().putString("openai_api_key", key).apply();
+                say("OpenAI key save ho gayi.");
+            }
+        });
+
         keyInput = new EditText(this);
         keyInput.setSingleLine(true);
+        keyInput.setInputType(129);
         keyInput.setTextColor(Color.WHITE);
         keyInput.setHintTextColor(Color.GRAY);
-        keyInput.setHint("Gemini API Key");
-        keyInput.setText(prefs.getString("api_key", ""));
+        keyInput.setHint("Gemini API Key (Backup)");
+        keyInput.setText(prefs.getString(
+                "gemini_api_key", prefs.getString("api_key", "")));
         keyInput.setBackgroundColor(Color.rgb(35, 35, 43));
         root.addView(keyInput);
 
-        Button saveKey = makeButton("SAVE API KEY");
+        Button saveKey = makeButton("SAVE GEMINI KEY");
         root.addView(saveKey);
         saveKey.setOnClickListener(v -> {
             String key = keyInput.getText().toString().trim();
             if (key.isEmpty()) {
-                say("Pehle API key enter karein.");
+                say("Gemini key enter karein.");
             } else {
-                prefs.edit().putString("api_key", key).apply();
-                say("API key save ho gayi.");
+                prefs.edit()
+                        .putString("gemini_api_key", key)
+                        .putString("api_key", key)
+                        .apply();
+                say("Gemini backup key save ho gayi.");
             }
         });
 
@@ -124,6 +154,17 @@ public class MainActivity extends Activity {
         root.addView(voice);
         voice.setOnClickListener(v -> startVoice());
 
+        Button startBackground = makeButton("🎧 START HEY SANVI LISTENING");
+        root.addView(startBackground);
+        startBackground.setOnClickListener(v -> startBackgroundVoice());
+
+        Button stopBackground = makeButton("■ STOP BACKGROUND LISTENING");
+        root.addView(stopBackground);
+        stopBackground.setOnClickListener(v -> {
+            stopService(new Intent(this, VoiceService.class));
+            say("Background listening band kar di.");
+        });
+
         Button clear = makeButton("CLEAR CONVERSATION");
         root.addView(clear);
         clear.setOnClickListener(v -> {
@@ -134,6 +175,33 @@ public class MainActivity extends Activity {
         });
 
         setContentView(root);
+    }
+
+    private void startBackgroundVoice() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.RECORD_AUDIO},
+                    BACKGROUND_AUDIO_PERMISSION);
+            return;
+        }
+
+        launchBackgroundVoiceService();
+    }
+
+    private void launchBackgroundVoiceService() {
+        Intent service = new Intent(this, VoiceService.class);
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+            say("SANVI listening service shuru kar rahi hoon.");
+        } catch (Exception e) {
+            say("Background listening shuru nahi ho payi.");
+        }
     }
 
     private Button makeButton(String text) {
@@ -195,9 +263,16 @@ public class MainActivity extends Activity {
             int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(
                 requestCode, permissions, results);
-        if (requestCode == AUDIO_PERMISSION && results.length > 0
-                && results[0] == PackageManager.PERMISSION_GRANTED) {
+
+        if (results.length == 0 ||
+                results[0] != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        if (requestCode == AUDIO_PERMISSION) {
             startVoice();
+        } else if (requestCode == BACKGROUND_AUDIO_PERMISSION) {
+            launchBackgroundVoiceService();
         }
     }
 
@@ -217,30 +292,84 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String normalize(String s) {
-        return s.toLowerCase(Locale.ROOT)
-                .replace(" ", "")
-                .replace(" खोलो", "")
-                .replace("open", "")
-                .replace("kholo", "")
+    private String normalize(String value) {
+        String text = value.toLowerCase(Locale.ROOT);
+        text = text.replace("खोल दो", "")
                 .replace("खोलो", "")
+                .replace("खोल", "")
+                .replace("open", "")
+                .replace("please", "")
+                .replace("khol do", "")
+                .replace("kholo", "")
+                .replace("khol", "")
                 .replace("chalao", "")
                 .replace("चलाओ", "")
+                .replace("start", "")
+                .replace("launch", "")
+                .replace("app", "");
+        return text.replaceAll("[^\\p{L}\\p{N}]", "").trim();
+    }
+
+    private boolean tryYouTubeSearch(String message) {
+        String lower = message.toLowerCase(Locale.ROOT);
+
+        if (!(lower.contains("youtube") || lower.contains("यूट्यूब")
+                || lower.contains("yt "))) return false;
+
+        String query = lower
+                .replace("youtube", "")
+                .replace("यूट्यूब", "")
+                .replace("yt", "")
+                .replace("par", "")
+                .replace("पर", "")
+                .replace("search karo", "")
+                .replace("search", "")
+                .replace("खोजो", "")
+                .replace("ढूंढो", "")
+                .replace("play", "")
+                .replace("chalao", "")
+                .replace("चलाओ", "")
+                .replace("bajao", "")
+                .replace("बजाओ", "")
                 .trim();
+
+        if (query.isEmpty()) {
+            appendChat("SANVI: YouTube par kya search karna hai?");
+            say("YouTube par kya search karna hai?");
+            return true;
+        }
+
+        try {
+            Intent intent = new Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse(
+                            "https://www.youtube.com/results?search_query="
+                                    + android.net.Uri.encode(query)));
+            startActivity(intent);
+            appendChat("SANVI: YouTube par " + query + " search kar rahi hoon.");
+            say("YouTube par search kar rahi hoon.");
+        } catch (Exception e) {
+            appendChat("SANVI: YouTube search open nahi hua.");
+            say("YouTube search open nahi hua.");
+        }
+        return true;
     }
 
     private boolean tryOpenApp(String message) {
+        String wanted = normalize(message);
+        if (wanted.length() < 3) return false;
+
         String lower = message.toLowerCase(Locale.ROOT);
-        boolean command = lower.contains("open ")
-                || lower.contains(" खोल")
-                || lower.contains("खोलो")
+        boolean command = lower.contains("open")
+                || lower.contains("खोल")
+                || lower.contains("khol")
                 || lower.contains("chalao")
                 || lower.contains("चलाओ")
-                || lower.startsWith("launch ");
+                || lower.contains("start")
+                || lower.contains("launch");
 
         if (!command) return false;
 
-        String wanted = normalize(lower);
         PackageManager pm = getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN, null);
         launcher.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -248,11 +377,27 @@ public class MainActivity extends Activity {
         for (ResolveInfo info : pm.queryIntentActivities(launcher, 0)) {
             String label = info.loadLabel(pm).toString();
             String app = normalize(label);
+            String packageName =
+                    info.activityInfo.packageName.toLowerCase(Locale.ROOT);
 
-            if (!app.isEmpty() && (wanted.contains(app)
-                    || app.contains(wanted))) {
-                Intent launch = pm.getLaunchIntentForPackage(
-                        info.activityInfo.packageName);
+            boolean match = wanted.equals(app)
+                    || (app.length() >= 4 && wanted.contains(app))
+                    || (wanted.length() >= 5 && app.contains(wanted));
+
+            if (wanted.contains("youtube") || wanted.contains("यूट्यूब")) {
+                match = packageName.contains("youtube");
+            } else if (wanted.contains("whatsapp") || wanted.contains("व्हाट्सएप")) {
+                match = packageName.contains("whatsapp");
+            } else if (wanted.contains("chrome") || wanted.contains("क्रोम")) {
+                match = packageName.contains("chrome");
+            } else if (wanted.contains("camera") || wanted.contains("कैमरा")) {
+                match = app.contains("camera") || app.contains("कैमरा");
+            } else if (wanted.contains("xm360")) {
+                match = packageName.contains("xm360") || app.contains("xm360");
+            }
+
+            if (match) {
+                Intent launch = pm.getLaunchIntentForPackage(packageName);
                 if (launch != null) {
                     try {
                         startActivity(launch);
@@ -266,10 +411,11 @@ public class MainActivity extends Activity {
             }
         }
 
-        appendChat("SANVI: Yeh app mujhe installed apps mein nahi mili.");
+        appendChat("SANVI: Yeh app installed apps mein nahi mili.");
         say("Yeh app installed apps mein nahi mili.");
         return true;
     }
+
 
     private void sendMessage() {
         String message = messageInput.getText().toString().trim();
@@ -277,11 +423,15 @@ public class MainActivity extends Activity {
 
         messageInput.setText("");
 
+        if (tryYouTubeSearch(message)) return;
         if (tryOpenApp(message)) return;
 
-        String key = prefs.getString("api_key", "");
-        if (key.isEmpty()) {
-            appendChat("SANVI: Pehle Gemini API key save karein.");
+        String openAiKey = prefs.getString("openai_api_key", "");
+        String geminiKey = prefs.getString(
+                "gemini_api_key", prefs.getString("api_key", ""));
+
+        if (openAiKey.isEmpty() && geminiKey.isEmpty()) {
+            appendChat("SANVI: Pehle OpenAI ya Gemini API key save karein.");
             say("Pehle API key save karein.");
             return;
         }
@@ -290,7 +440,8 @@ public class MainActivity extends Activity {
         appendChat("SANVI: Soch rahi hoon...");
 
         new Thread(() -> {
-            String answer = askAI(key, message);
+            String answer = SanviAIClient.ask(getApplicationContext(), message);
+
             runOnUiThread(() -> {
                 String old = chat.getText().toString();
                 old = old.replace("SANVI: Soch rahi hoon...\n\n", "");
@@ -299,117 +450,6 @@ public class MainActivity extends Activity {
                 say(answer);
             });
         }).start();
-    }
-
-    private synchronized String askAI(String key, String message) {
-        HttpURLConnection connection = null;
-        try {
-            JSONArray history = new JSONArray(
-                    prefs.getString("conversation_history", "[]"));
-            JSONArray contents = new JSONArray();
-
-            int start = Math.max(0, history.length() - 18);
-            for (int i = start; i < history.length(); i++) {
-                contents.put(history.getJSONObject(i));
-            }
-
-            JSONObject userPart = new JSONObject();
-            userPart.put("text", message);
-            JSONArray userParts = new JSONArray();
-            userParts.put(userPart);
-
-            JSONObject userContent = new JSONObject();
-            userContent.put("role", "user");
-            userContent.put("parts", userParts);
-            contents.put(userContent);
-
-            JSONObject instructionPart = new JSONObject();
-            instructionPart.put("text",
-                    "Tumhara naam SANVI AI hai. Tum friendly intelligent " +
-                    "female personal assistant ho. Hindi ya Hinglish mein " +
-                    "natural aur helpful jawab do. Pichhli conversation " +
-                    "ka context yaad rakho. Apne aap ko Gemini mat batao. " +
-                    "Phone ke sensitive actions bina user ki permission " +
-                    "ke karne ka daava mat karo.");
-
-            JSONArray instructionParts = new JSONArray();
-            instructionParts.put(instructionPart);
-            JSONObject systemInstruction = new JSONObject();
-            systemInstruction.put("parts", instructionParts);
-
-            JSONObject body = new JSONObject();
-            body.put("contents", contents);
-            body.put("systemInstruction", systemInstruction);
-
-            URL url = new URL(
-              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key="
-              + java.net.URLEncoder.encode(key, "UTF-8"));
-
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setRequestMethod("POST");
-            connection.setConnectTimeout(20000);
-            connection.setReadTimeout(30000);
-            connection.setDoOutput(true);
-            connection.setRequestProperty(
-                    "Content-Type", "application/json");
-
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(body.toString().getBytes("UTF-8"));
-            }
-
-            int status = connection.getResponseCode();
-            InputStream stream = status >= 200 && status < 300
-                    ? connection.getInputStream()
-                    : connection.getErrorStream();
-
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(stream, "UTF-8"));
-            StringBuilder result = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                result.append(line);
-            }
-            reader.close();
-
-            if (status < 200 || status >= 300) {
-                return "API Error " + status + ": " + result;
-            }
-
-            JSONObject response = new JSONObject(result.toString());
-            String answer = response.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text");
-
-            JSONObject modelPart = new JSONObject();
-            modelPart.put("text", answer);
-            JSONArray modelParts = new JSONArray();
-            modelParts.put(modelPart);
-
-            JSONObject modelContent = new JSONObject();
-            modelContent.put("role", "model");
-            modelContent.put("parts", modelParts);
-
-            JSONArray saved = new JSONArray();
-            int keep = Math.max(0, history.length() - 16);
-            for (int i = keep; i < history.length(); i++) {
-                saved.put(history.getJSONObject(i));
-            }
-            saved.put(userContent);
-            saved.put(modelContent);
-
-            prefs.edit().putString(
-                    "conversation_history", saved.toString()).apply();
-
-            return answer;
-
-        } catch (Exception e) {
-            return "Connection Error: " + e.getMessage();
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
     }
 
     @Override
